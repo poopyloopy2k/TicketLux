@@ -1,0 +1,325 @@
+import asyncio
+import logging
+import math
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import func, select
+
+from app.constants import ZONE_MULTIPLIERS, layout_for_category, zone_for_row
+from app.database import SessionLocal, engine, init_db
+from app.models import Event, Seat
+
+logger = logging.getLogger("event-service.seed")
+
+# day — через сколько дней событие, hour — час начала (UTC)
+EVENTS: list[dict] = [
+    {
+        "title": "Симфонический оркестр: Чайковский. Времена года",
+        "category": "concert",
+        "venue": "Большой зал «Аврора»",
+        "city": "Москва",
+        "day": 6, "hour": 18,
+        "price": 1800, "rows": 12, "cols": 16, "age": 6, "popularity": 64,
+        "tags": "классика,оркестр,симфония,скрипка,Чайковский",
+        "description": (
+            "Академический симфонический оркестр исполняет цикл «Времена года» Петра Чайковского "
+            "в новой оркестровке. Вечер дополнят фортепианные миниатюры и эксклюзивная "
+            "видеоинсталляция на экране над сценой."
+        ),
+    },
+    {
+        "title": "Рок-фестиваль «Гроза»",
+        "category": "concert",
+        "venue": "Open Air Arena",
+        "city": "Москва",
+        "day": 9, "hour": 16,
+        "price": 2500, "rows": 14, "cols": 20, "age": 16, "popularity": 120,
+        "tags": "рок,живой звук,фестиваль,гитары,драйв",
+        "description": (
+            "Двенадцать часов живого рока на трёх сценах: культовые группы, молодые открытия "
+            "и мощный хедлайнер. В программе фуд-корты, лаунж-зоны и афтепати до утра."
+        ),
+    },
+    {
+        "title": "Aurora Beats: электронный лайв-сет",
+        "category": "concert",
+        "venue": "Клуб «Нулевой меридиан»",
+        "city": "Санкт-Петербург",
+        "day": 13, "hour": 20,
+        "price": 2200, "rows": 10, "cols": 14, "age": 18, "popularity": 88,
+        "tags": "электроника,техно,танцы,лайв,синтезаторы",
+        "description": (
+            "Живое выступление на синтезаторах и модульных системах с аудиовизуальным шоу "
+            "на лазерах и LED-панелях. Звук настраивается под каждую зону зала."
+        ),
+    },
+    {
+        "title": "Джазовый вечер при свечах",
+        "category": "concert",
+        "venue": "Театр-салон «Старая сцена»",
+        "city": "Санкт-Петербург",
+        "day": 16, "hour": 19,
+        "price": 1900, "rows": 8, "cols": 12, "age": 12, "popularity": 47,
+        "tags": "джаз,саксофон,импровизация,романтика,вечер",
+        "description": (
+            "Квартет легендарных джазменов исполнит стандарты золотой эпохи и авторские композиции. "
+            "Камерная атмосфера, живые свечи на столах и авторские коктейли в антракте."
+        ),
+    },
+    {
+        "title": "Ромео и Джульетта",
+        "category": "theatre",
+        "venue": "Драматический театр им. Островского",
+        "city": "Санкт-Петербург",
+        "day": 8, "hour": 19,
+        "price": 1500, "rows": 12, "cols": 16, "age": 12, "popularity": 71,
+        "tags": "классика,драма,Шекспир,любовь,трагедия",
+        "description": (
+            "Современное прочтение вечной трагедии Шекспира: лаконичные декорации, живая музыка "
+            "и актёрский ансамбль, который заставляет поверить в чувства героев с первой сцены."
+        ),
+    },
+    {
+        "title": "Щелкунчик. Балет в двух действиях",
+        "category": "theatre",
+        "venue": "Театр оперы и балета «Северная столица»",
+        "city": "Санкт-Петербург",
+        "day": 21, "hour": 18,
+        "price": 2800, "rows": 12, "cols": 18, "age": 0, "popularity": 95,
+        "tags": "балет,классика,семейный,новогодний,Чайковский",
+        "description": (
+            "Знаменитая новогодняя сказка в постановке с роскошными костюмами и живым оркестром. "
+            "Идеальный семейный спектакль для детей и взрослых."
+        ),
+    },
+    {
+        "title": "Мастер и Маргарита. Мюзикл",
+        "category": "theatre",
+        "venue": "Театр мюзикла «Арбат»",
+        "city": "Москва",
+        "day": 26, "hour": 19,
+        "price": 2400, "rows": 12, "cols": 16, "age": 16, "popularity": 83,
+        "tags": "мюзикл,мистика,литература,драма,Булгаков",
+        "description": (
+            "Масштабный мюзикл по мотивам романа Михаила Булгакова: полёты над Москвой, "
+            "бал у Сатаны и оригинальная музыка, написанная специально для постановки."
+        ),
+    },
+    {
+        "title": "Стендап-вечер «Острые углы»",
+        "category": "standup",
+        "venue": "Comedy Club «Угол»",
+        "city": "Москва",
+        "day": 4, "hour": 20,
+        "price": 1200, "rows": 8, "cols": 12, "age": 18, "popularity": 58,
+        "tags": "стендап,юмор,комедия,импровизация,вечер",
+        "description": (
+            "Шесть комиков за один вечер: свежие шутки про работу, отношения и жизнь в большом городе. "
+            "В финале — открытый микрофон с импровизацией по темам из зала."
+        ),
+    },
+    {
+        "title": "Большой стендап-тур «Без цензуры»",
+        "category": "standup",
+        "venue": "Концертный зал «Невский»",
+        "city": "Санкт-Петербург",
+        "day": 12, "hour": 19,
+        "price": 1400, "rows": 10, "cols": 14, "age": 18, "popularity": 76,
+        "tags": "стендап,юмор,тур,сатира,комедия",
+        "description": (
+            "Сольный концерт известного комика: полтора часа острых наблюдений, "
+            "самоиронии и новых историй, которых вы не услышите в записи."
+        ),
+    },
+    {
+        "title": "Футбол: Столичное дерби",
+        "category": "sport",
+        "venue": "Стадион «Метеор Арена»",
+        "city": "Москва",
+        "day": 7, "hour": 17,
+        "price": 900, "rows": 14, "cols": 20, "age": 6, "popularity": 134,
+        "tags": "футбол,дерби,болельщики,чемпионат,стадион",
+        "description": (
+            "Принципиальное противостояние лидеров чемпионата. Фан-зона открывается за три часа "
+            "до матча, на трибунах — яркие перфомансы болельщиков."
+        ),
+    },
+    {
+        "title": "Хоккей: Кубок Северной столицы, полуфинал",
+        "category": "sport",
+        "venue": "Ледовая арена «Нева»",
+        "city": "Санкт-Петербург",
+        "day": 11, "hour": 18,
+        "price": 1100, "rows": 14, "cols": 20, "age": 6, "popularity": 109,
+        "tags": "хоккей,плей-офф,лёд,болельщики,кубок",
+        "description": (
+            "Решающая серия полуфинала Кубка: быстрый хоккей, борьба до последней секунды "
+            "и фирменная атмосфера домашней арены."
+        ),
+    },
+    {
+        "title": "Баскетбол: финал Лиги Содружества",
+        "category": "sport",
+        "venue": "Дворец спорта «Олимпийский»",
+        "city": "Москва",
+        "day": 18, "hour": 17,
+        "price": 800, "rows": 12, "cols": 18, "age": 0, "popularity": 69,
+        "tags": "баскетбол,финал,спорт,семейный,шоу",
+        "description": (
+            "Заключительный матч сезона между лучшими командами лиги. Перерывы наполнят "
+            "шоу-программы, конкурсы для зрителей и выступление группы поддержки."
+        ),
+    },
+    {
+        'title': 'Ночь современного искусства', 'category': 'exhibition', 'venue': 'Галерея «Форма»', 'city': 'Казань',
+        'day': 5, 'hour': 18, 'price': 900, 'rows': 8, 'cols': 12, 'age': 12, 'popularity': 61,
+        'tags': 'искусство,инсталляция,современность,медиа', 'description': 'Интерактивная выставка молодых художников: цифровые инсталляции, световые объекты и мультимедийные пространства.', 'image_url': 'https://images.unsplash.com/photo-1497366754035-f200968a6e72?auto=format&fit=crop&w=800&q=80',
+    },
+    {
+        'title': 'Импрессионисты: свет и цвет', 'category': 'exhibition', 'venue': 'Музей изящных искусств', 'city': 'Екатеринбург',
+        'day': 10, 'hour': 11, 'price': 1200, 'rows': 9, 'cols': 12, 'age': 6, 'popularity': 74,
+        'tags': 'живопись,импрессионизм,музей,культура', 'description': 'Экспозиция живописи и графики о развитии импрессионизма с аудиогидом и кураторскими экскурсиями.', 'image_url': 'https://images.unsplash.com/photo-1579783902614-a3fb3927b6a5?auto=format&fit=crop&w=800&q=80',
+    },
+    {
+        'title': 'Архитектура будущего: выставка макетов', 'category': 'exhibition', 'venue': 'Центр дизайна «Квартал»', 'city': 'Новосибирск',
+        'day': 15, 'hour': 12, 'price': 750, 'rows': 7, 'cols': 14, 'age': 0, 'popularity': 42,
+        'tags': 'архитектура,дизайн,макеты,урбанистика', 'description': 'Выставка архитектурных концепций, макетов и проектов общественных пространств городов будущего.', 'image_url': 'https://images.unsplash.com/photo-1561214115-f2f134cc4912?auto=format&fit=crop&w=800&q=80',
+    },
+    {
+        'title': 'Фестиваль короткого метра «Кадр»', 'category': 'cinema', 'venue': 'Киноцентр «Премьер»', 'city': 'Нижний Новгород',
+        'day': 7, 'hour': 17, 'price': 650, 'rows': 8, 'cols': 14, 'age': 16, 'popularity': 82,
+        'tags': 'кино,короткий метр,фестиваль,режиссура', 'description': 'Подборка независимых короткометражных фильмов, встречи с режиссёрами и обсуждение работ после показов.', 'image_url': 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=800&q=80',
+    },
+    {
+        'title': 'Фестиваль уличной еды и музыки', 'category': 'cinema', 'venue': 'Парк «Южный»', 'city': 'Сочи',
+        'day': 12, 'hour': 13, 'price': 1100, 'rows': 10, 'cols': 16, 'age': 0, 'popularity': 101,
+        'tags': 'фестиваль,еда,музыка,openair', 'description': 'Большой городской фестиваль с гастрономическими корнерами, локальными музыкантами и семейными активностями.', 'image_url': 'https://images.unsplash.com/photo-1492684223066-81342ee5ff30?auto=format&fit=crop&w=800&q=80',
+    },
+    {
+        'title': 'Кинопоказ под открытым небом', 'category': 'cinema', 'venue': 'Летний кинотеатр «Маяк»', 'city': 'Калининград',
+        'day': 17, 'hour': 20, 'price': 500, 'rows': 8, 'cols': 14, 'age': 12, 'popularity': 57,
+        'tags': 'кино,openair,вечер,классика', 'description': 'Вечерний показ культового фильма на большом экране под открытым небом с пледами и зоной отдыха.', 'image_url': 'https://images.unsplash.com/photo-1440404653325-ab127d49abc1?auto=format&fit=crop&w=800&q=80',
+    },
+    {
+        'title': 'Фотография: от идеи до кадра', 'category': 'workshop', 'venue': 'Творческая студия «Фокус»', 'city': 'Казань',
+        'day': 6, 'hour': 12, 'price': 1600, 'rows': 6, 'cols': 10, 'age': 12, 'popularity': 49,
+        'tags': 'фотография,мастер-класс,камера,творчество', 'description': 'Практический мастер-класс по композиции, свету и работе с камерой. Участники создадут собственную серию снимков.', 'image_url': 'https://images.unsplash.com/photo-1516321318423-f06f85e504b3?auto=format&fit=crop&w=800&q=80',
+    },
+    {
+        'title': 'Керамика своими руками', 'category': 'workshop', 'venue': 'Мастерская «Глина»', 'city': 'Екатеринбург',
+        'day': 9, 'hour': 14, 'price': 1900, 'rows': 6, 'cols': 10, 'age': 8, 'popularity': 53,
+        'tags': 'керамика,ремесло,творчество,гончарный круг', 'description': 'Знакомство с гончарным делом: лепка, формовка и декорирование изделия под руководством мастера.', 'image_url': 'https://images.unsplash.com/photo-1565193566173-7a0ee3dbe261?auto=format&fit=crop&w=800&q=80',
+    },
+    {
+        'title': 'Основы программирования на Python', 'category': 'workshop', 'venue': 'Технопарк «Сфера»', 'city': 'Новосибирск',
+        'day': 14, 'hour': 11, 'price': 1300, 'rows': 6, 'cols': 12, 'age': 12, 'popularity': 68,
+        'tags': 'python,программирование,технологии,обучение', 'description': 'Практическое занятие для начинающих: переменные, условия и небольшая программа под руководством наставника.', 'image_url': 'https://images.unsplash.com/photo-1522202176988-66273c2fd55f?auto=format&fit=crop&w=800&q=80',
+    },
+    {
+        'title': 'Акустический концерт на крыше', 'category': 'concert', 'venue': 'Крыша «Высота»', 'city': 'Нижний Новгород',
+        'day': 19, 'hour': 19, 'price': 2100, 'rows': 8, 'cols': 14, 'age': 16, 'popularity': 91,
+        'tags': 'акустика,гитара,концерт,закат', 'description': 'Камерный концерт независимых исполнителей на панорамной крыше с видом на вечерний город.', 'image_url': 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?auto=format&fit=crop&w=800&q=80',
+    },
+    {
+        'title': 'Импровизационное шоу «Без сценария»', 'category': 'standup', 'venue': 'Сцена «Комната»', 'city': 'Сочи',
+        'day': 22, 'hour': 20, 'price': 1000, 'rows': 8, 'cols': 12, 'age': 16, 'popularity': 63,
+        'tags': 'импровизация,комедия,юмор,сцена', 'description': 'Комедийное шоу, в котором сюжет и шутки рождаются из предложений зрителей прямо на сцене.', 'image_url': 'https://images.unsplash.com/photo-1517457373958-b7bdd4587205?auto=format&fit=crop&w=800&q=80',
+    },
+    {
+        'title': 'Гала-балет: вечная классика', 'category': 'theatre', 'venue': 'Театр балета «Гармония»', 'city': 'Калининград',
+        'day': 25, 'hour': 18, 'price': 2600, 'rows': 12, 'cols': 16, 'age': 6, 'popularity': 87,
+        'tags': 'балет,классика,танец,оркестр', 'description': 'Гала-вечер из избранных сцен мировой балетной классики в исполнении солистов и оркестра театра.', 'image_url': 'https://images.unsplash.com/photo-1507924538820-ede94a04019d?auto=format&fit=crop&w=800&q=80',
+    },
+    {
+        'title': 'Городской забег «Пульс города»', 'category': 'sport', 'venue': 'Центральная набережная', 'city': 'Казань',
+        'day': 28, 'hour': 9, 'price': 400, 'rows': 10, 'cols': 12, 'age': 0, 'popularity': 72,
+        'tags': 'бег,забег,спорт,здоровье', 'description': 'Открытый городской забег с несколькими дистанциями, пунктами поддержки и медалью участника на финише.', 'image_url': 'https://images.unsplash.com/photo-1519608487953-e999c86e7455?auto=format&fit=crop&w=800&q=80',
+    },
+]
+
+
+EVENT_IMAGE_OVERRIDES = {'Симфонический оркестр: Чайковский. Времена года': 'https://images.unsplash.com/photo-1506157786151-b8491531f063?auto=format&fit=crop&w=800&q=80', 'Рок-фестиваль «Гроза»': 'https://images.unsplash.com/photo-1470229722913-7c0e2dbbafd3?auto=format&fit=crop&w=800&q=80', 'Aurora Beats: электронный лайв-сет': 'https://images.unsplash.com/photo-1516280440614-37939bbacd81?auto=format&fit=crop&w=800&q=80', 'Джазовый вечер при свечах': 'https://images.unsplash.com/photo-1501386761578-eac5c94b800a?auto=format&fit=crop&w=800&q=80', 'Ромео и Джульетта': 'https://images.unsplash.com/photo-1507676184212-d03ab07a01bf?auto=format&fit=crop&w=800&q=80', 'Щелкунчик. Балет в двух действиях': 'https://images.unsplash.com/photo-1503095396549-807759245b35?auto=format&fit=crop&w=800&q=80', 'Мастер и Маргарита. Мюзикл': 'https://images.unsplash.com/photo-1524368535928-5b5e00ddc76b?auto=format&fit=crop&w=800&q=80', 'Стендап-вечер «Острые углы»': 'https://images.unsplash.com/photo-1527224857830-43a7acc85260?auto=format&fit=crop&w=800&q=80', 'Большой стендап-тур «Без цензуры»': 'https://images.unsplash.com/photo-1574629810360-7c8a1f2f2e6f?auto=format&fit=crop&w=800&q=80', 'Футбол: Столичное дерби': 'https://images.unsplash.com/photo-1517649763962-0c623066013b?auto=format&fit=crop&w=800&q=80', 'Хоккей: Кубок Северной столицы, полуфинал': 'https://images.unsplash.com/photo-1461896836934-ffe607ba8211?auto=format&fit=crop&w=800&q=80', 'Баскетбол: финал Лиги Содружества': 'https://images.unsplash.com/photo-1577083552431-6e5fd01aa342?auto=format&fit=crop&w=800&q=80'}
+
+
+def _round_price(value: float) -> int:
+    return int(math.ceil(value / 10.0) * 10)
+
+
+async def seed_database() -> int:
+    """Идемпотентно добавляет 24 события и создаёт места только для новых событий."""
+    async with SessionLocal() as session:
+        existing_rows = (await session.execute(select(Event))).scalars().all()
+        existing_by_title = {event.title: event for event in existing_rows}
+        today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        created = 0
+        for item in EVENTS:
+            event = existing_by_title.get(item["title"])
+            if event is None:
+                event = Event(
+                    title=item["title"], category=item["category"], description=item["description"],
+                    venue=item["venue"], venue_address=item.get("venue_address", ""),
+                    layout_type=item.get("layout_type") or layout_for_category(item["category"]), city=item["city"],
+                    starts_at=today + timedelta(days=item["day"], hours=item["hour"]),
+                    price_from=item["price"],
+                    image_url=item.get("image_url") or EVENT_IMAGE_OVERRIDES.get(item["title"], ""),
+                    tags=item["tags"], age_limit=item["age"], popularity=item["popularity"],
+                    hall_rows=item["rows"], hall_cols=item["cols"],
+                )
+                session.add(event)
+                await session.flush()
+                seats = []
+                for row in range(1, item["rows"] + 1):
+                    zone = zone_for_row(row, item["rows"])
+                    price = _round_price(item["price"] * ZONE_MULTIPLIERS[zone])
+                    for number in range(1, item["cols"] + 1):
+                        seats.append(Seat(event_id=event.id, row=row, number=number, zone=zone, price=price))
+                session.add_all(seats)
+                created += 1
+            else:
+                event.category = item["category"]
+                event.description = item["description"]
+                event.venue = item["venue"]
+                event.venue_address = item.get("venue_address", event.venue_address or "")
+                event.layout_type = item.get("layout_type") or layout_for_category(item["category"])
+                event.city = item["city"]
+                event.price_from = item["price"]
+                event.image_url = item.get("image_url") or EVENT_IMAGE_OVERRIDES.get(item["title"], event.image_url)
+                event.tags = item["tags"]
+                event.age_limit = item["age"]
+                event.popularity = max(event.popularity, item["popularity"])
+        await session.commit()
+        logger.info("Seed завершён: добавлено %s, всего в seed %s", created, len(EVENTS))
+        return created
+
+
+async def shift_past_events() -> int:
+    """Если демо запускают спустя время, переносит прошедшие события в будущее."""
+    now = datetime.now(timezone.utc)
+    shifted = 0
+    async with SessionLocal() as session:
+        events = (await session.execute(select(Event))).scalars().all()
+        for event in events:
+            starts_at = event.starts_at
+            if starts_at.tzinfo is None:
+                starts_at = starts_at.replace(tzinfo=timezone.utc)
+            if starts_at < now:
+                missed_days = (now - starts_at).days
+                steps = missed_days // 30 + 1
+                event.starts_at = starts_at + timedelta(days=30 * steps)
+                shifted += 1
+        if shifted:
+            await session.commit()
+            logger.info("Перенесено прошедших мероприятий: %s", shifted)
+    return shifted
+
+
+async def _main() -> None:
+    logging.basicConfig(level=logging.INFO)
+    await init_db()
+    await seed_database()
+    await shift_past_events()
+    await engine.dispose()
+
+
+if __name__ == "__main__":
+    asyncio.run(_main())

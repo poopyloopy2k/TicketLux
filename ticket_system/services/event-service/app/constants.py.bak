@@ -1,0 +1,48 @@
+import math
+
+CATEGORY_LABELS: dict[str, str] = {
+    "concert": "Концерты",
+    "theatre": "Театр",
+    "standup": "Стендап",
+    "sport": "Спорт",
+    "exhibition": "Выставки",
+    "cinema": "Кино и фестивали",
+    "workshop": "Мастер-классы",
+}
+
+ZONE_LABELS: dict[str, str] = {
+    "vip": "VIP",
+    "parter": "Партер",
+    "amphitheater": "Амфитеатр",
+}
+
+ZONE_COLORS: dict[str, str] = {
+    "vip": "#f59e0b",
+    "parter": "#8b5cf6",
+    "amphitheater": "#14b8a6",
+}
+
+ZONE_MULTIPLIERS: dict[str, float] = {
+    "vip": 2.2,
+    "parter": 1.4,
+    "amphitheater": 1.0,
+}
+
+
+def zone_for_row(row: int, total_rows: int) -> str:
+    """Первые два ряда — VIP, до 60% зала — партер, остальное — амфитеатр."""
+    if row <= 2:
+        return "vip"
+    if row <= math.ceil(total_rows * 0.6):
+        return "parter"
+    return "amphitheater"
+
+
+LAYOUT_BY_CATEGORY: dict[str, str] = {
+    "concert": "concert", "standup": "concert", "theatre": "theatre",
+    "sport": "stadium", "cinema": "cinema",
+    "exhibition": "free_seating", "workshop": "free_seating",
+}
+
+def layout_for_category(category: str) -> str:
+    return LAYOUT_BY_CATEGORY.get(category, "concert")
